@@ -8,7 +8,7 @@ os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--disable-gpu --no-sandbox"
 
 # QtWebEngine must be imported before any QApplication is created.
 from PyQt6.QtWebEngineWidgets import QWebEngineView  # noqa: F401
-from PyQt6.QtCore import QSettings, Qt
+from PyQt6.QtCore import QEvent, QSettings, Qt
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
@@ -25,6 +25,13 @@ run_in_background = MainWindow._run_in_background  # The window fixture replaces
 def qapp():
     app = QApplication.instance() or QApplication(["enhanced-hibp-checker-tests"])
     return app
+
+
+def destroy(win):
+    """Closes a window and removes it now. Qt can crash if Python cleans it up later, from another thread or at exit."""
+    win.close()
+    win.deleteLater()
+    QApplication.sendPostedEvents(win, QEvent.Type.DeferredDelete)
 
 
 @pytest.fixture
@@ -49,7 +56,7 @@ def window(qapp, monkeypatch, tmp_path):
     monkeypatch.setattr(MainWindow, "_run_in_background", run_inline)
     win = MainWindow()
     yield win
-    win.close()
+    destroy(win)
 
 
 def test_task_finished_shows_callback_errors(window, monkeypatch):
@@ -235,7 +242,7 @@ def test_server_saved_in_another_window_does_not_receive_this_chat(window, monke
         window._send_to_ai("next")
         assert sent.get(timeout=5) == ("http://localhost:11434", "m", ["private", "next"])
     finally:
-        other.close()
+        destroy(other)
 
     # Choosing the server in this window does use it, with a new chat
     window._clear_chat()
@@ -357,7 +364,7 @@ def test_saved_api_key_is_loaded_into_settings(qapp, monkeypatch, tmp_path):
     try:
         assert win.api_key_input.text() == "stored-key"
     finally:
-        win.close()
+        destroy(win)
 
 
 def test_desktop_app_exercise(window, capsys):
