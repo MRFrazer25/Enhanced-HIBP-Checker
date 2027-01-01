@@ -19,6 +19,8 @@ HIBP_API_URL = "https://haveibeenpwned.com/api/v3/breachedaccount/{account}"
 PWNED_PASSWORDS_URL = "https://api.pwnedpasswords.com/range/{prefix}"
 USER_AGENT = "Enhanced-HIBP-Checker (Python)"
 REQUEST_TIMEOUT = 30
+# One line of a Pwned Passwords range response: the other 35 characters of a hash, then how often it was seen.
+RANGE_LINE = re.compile(r"([0-9A-Fa-f]{35}):(\d+)")
 
 # HIBP breach flags: (field, value that triggers it, short label for the UI, explanation for the AI advisor)
 BREACH_FLAGS = [
@@ -74,7 +76,7 @@ def check_hibp(account: str, api_key: str) -> list:
             payload = response.json()
         except ValueError as e:
             raise HibpError("Failed to decode HIBP API response.") from e
-        if not isinstance(payload, list):
+        if not isinstance(payload, list) or not all(isinstance(item, dict) for item in payload):
             raise HibpError("Failed to decode HIBP API response.")
         breaches = [normalize_breach(item) for item in payload]
         return sorted(breaches, key=lambda b: b.get("BreachDate") or "", reverse=True)
@@ -102,7 +104,8 @@ def check_pwned_password(password: str) -> int:
     Padding is requested so the response size doesn't reveal anything about the prefix.
 
     Raises:
-        HibpError: If the password is empty or there's an API or network error.
+        HibpError: If the password is empty, there's an API or network error, or the answer
+            isn't a valid hash list (so an unreadable answer is never reported as "not found").
     """
     if not password:
         raise HibpError("Password cannot be empty.")
@@ -117,12 +120,15 @@ def check_pwned_password(password: str) -> int:
     if response.status_code != 200:
         raise HibpError(f"Pwned Passwords API Error: {response.status_code}")
 
-    for line in response.text.splitlines():
-        candidate, _, count = line.partition(":")
-        if candidate.strip() == suffix:
-            # Padding entries have a count of 0, so they never produce a false positive.
-            return int(count.strip() or 0)
-    return 0
+    entries = [RANGE_LINE.fullmatch(line.strip()) for line in response.text.splitlines() if line.strip()]
+    if not entries or None in entries:
+        raise HibpError("Pwned Passwords sent an unreadable answer, so this password was not checked. Please try again.")
+    # Padding entries have a count of 0, so they never produce a false positive.
+    count = max((int(entry[2]) for entry in entries if entry[1].upper() == suffix), default=0)
+    # requests notices a cut-off answer only if the server said where it ends, so without that "not found" isn't certain.
+    if not count and not ("Content-Length" in response.headers or "Transfer-Encoding" in response.headers):
+        raise HibpError("The answer from Pwned Passwords may be incomplete, so this password was not checked.")
+    return count
 
 def html_to_text(text: str) -> str:
     """Strips tags from HIBP's HTML breach descriptions and decodes entities."""
@@ -169,17 +175,20 @@ def breach_flags(breach: dict) -> list:
     return [(label, note) for field, value, label, note in BREACH_FLAGS if breach.get(field) is value]
 
 def format_breaches_for_ai(account: str, breaches: list, today: datetime.date = None,
-                           max_description_chars: int = None) -> str:
+                           max_description_chars: int = None, total: int = None) -> str:
     """Builds a plain text summary of breaches to give the AI advisor as context.
 
     Descriptions are converted from HTML to text before being shortened, so a cut
-    can never land inside an HTML tag.
+    can never land inside an HTML tag. Pass total when breaches is only the newest part of a longer list.
     """
     today = today or datetime.date.today()
+    count = str(len(breaches))
+    if total and total > len(breaches):
+        count = f"{total} (only the newest {len(breaches)} are listed here)"
     parts = [
         f"HIBP check results for account: {account}",
         f"Checked on: {today.isoformat()} (use this to judge how old each breach is)",
-        f"Number of breaches: {len(breaches)}",
+        f"Number of breaches: {count}",
     ]
     for breach in breaches:
         breach = normalize_breach(breach)
@@ -198,9 +207,18 @@ def format_breaches_for_ai(account: str, breaches: list, today: datetime.date = 
     return "\n".join(parts)
 
 def _get(url: str, headers: dict, params: dict = None) -> requests.Response:
-    """Performs a GET request, converting network failures into HibpError."""
+    """Performs a GET request, converting network failures into HibpError.
+
+    Redirects are not followed, because the API key header would be sent on to the new address.
+    """
     try:
-        return requests.get(url, headers=headers, params=params, timeout=REQUEST_TIMEOUT)
+        return requests.get(url, headers=headers, params=params, timeout=REQUEST_TIMEOUT, allow_redirects=False)
+    except requests.exceptions.InvalidHeader:
+        # The original message quotes the header value, which is the API key, so it's left out of tracebacks too.
+        raise HibpError(
+            "The saved HIBP API key contains a line break or another character that isn't allowed. "
+            "Please enter it again in Settings."
+        ) from None
     except requests.exceptions.Timeout as e:
         raise HibpError("The request to HIBP timed out.") from e
     except requests.exceptions.SSLError as e:

@@ -34,8 +34,18 @@ def test_save_get_delete_round_trip(fake_keyring):
 def test_delete_when_nothing_stored_is_harmless(fake_keyring):
     secure_storage.delete_api_key()
 
-def test_get_returns_none_when_keyring_fails(monkeypatch):
+def test_delete_raises_when_the_keyring_keeps_the_key(fake_keyring, monkeypatch):
+    def refuse(*args):
+        raise PasswordDeleteError("denied")
+    secure_storage.set_api_key("abc123")
+    monkeypatch.setattr(secure_storage.keyring, "delete_password", refuse)
+    with pytest.raises(PasswordDeleteError):
+        secure_storage.delete_api_key()
+
+def test_get_raises_when_keyring_fails(monkeypatch):
+    """A key that can't be read must not look like a key that was never saved."""
     def broken(*args):
         raise RuntimeError("no backend")
     monkeypatch.setattr(secure_storage.keyring, "get_password", broken)
-    assert secure_storage.get_api_key() is None
+    with pytest.raises(RuntimeError, match="no backend"):
+        secure_storage.get_api_key()

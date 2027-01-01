@@ -24,16 +24,18 @@ def set_api_key(api_key):
         raise
 
 def get_api_key():
-    """Retrieve the stored HIBP API key, or None if unavailable."""
+    """Retrieve the stored HIBP API key, or None if no key is stored. Raises if the keyring can't be read."""
     try:
         return keyring.get_password(SERVICE_NAME, API_KEY_USERNAME)
     except Exception as e:
         print(f"Error retrieving API key from keyring: {e}", file=sys.stderr)
-        return None
+        raise
 
 def delete_api_key():
-    """Remove the stored HIBP API key. Does nothing if no key is stored."""
+    """Remove the stored HIBP API key. Does nothing if no key is stored. Raises if it couldn't be removed."""
     try:
         keyring.delete_password(SERVICE_NAME, API_KEY_USERNAME)
     except PasswordDeleteError:
-        pass
+        # Raised both when there is no key and when the keyring refuses to delete it.
+        if keyring.get_password(SERVICE_NAME, API_KEY_USERNAME) is not None:
+            raise
