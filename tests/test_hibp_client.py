@@ -42,6 +42,19 @@ def test_check_hibp_url_encodes_account(fake_get):
     assert calls[0]["url"].endswith("/breachedaccount/a%2Fb%3Fc%23d%40example.com")
     assert calls[0]["headers"]["hibp-api-key"] == "key"
 
+@pytest.mark.parametrize("pasted", ["pat@example.com\u200b", "\u202apat@example.com\u202c", "\ufeffpat@example.com",
+                                    "pat@\u2060example.com", "\u200b pat@example.com \u200b"])
+def test_invisible_characters_in_a_pasted_account_are_ignored(fake_get, pasted):
+    calls = fake_get(FakeResponse(404))
+    check_hibp(pasted, "key")
+    assert calls[0]["url"].endswith("/breachedaccount/pat%40example.com")
+
+def test_account_of_only_invisible_characters_is_empty(fake_get):
+    calls = fake_get(FakeResponse(404))
+    with pytest.raises(HibpError, match="empty"):
+        check_hibp("\u200b", "key")
+    assert not calls
+
 def test_check_hibp_sorts_newest_first(fake_get):
     fake_get(FakeResponse(200, [{"Title": "Old", "BreachDate": "2012-01-01"}, {"Title": "New", "BreachDate": "2020-05-01"}]))
     assert [b["Title"] for b in check_hibp("x@example.com", "key")] == ["New", "Old"]

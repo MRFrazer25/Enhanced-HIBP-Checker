@@ -11,6 +11,7 @@ import datetime
 import hashlib
 import html
 import re
+import unicodedata
 from urllib.parse import quote
 
 import requests
@@ -57,7 +58,9 @@ def check_hibp(account: str, api_key: str) -> list:
     Raises:
         HibpError: If there's an API or network error (such as rate limiting or an invalid key).
     """
-    account = (account or "").strip()
+    # Pasted text can carry invisible characters (category Cf: zero-width spaces, text direction marks). HIBP would
+    # look up a different account and find nothing, which would look like good news.
+    account = "".join(c for c in account or "" if unicodedata.category(c) != "Cf").strip()
     if not api_key:
         raise HibpError("HIBP API Key is missing. Please set it in Settings.")
     if not account:
