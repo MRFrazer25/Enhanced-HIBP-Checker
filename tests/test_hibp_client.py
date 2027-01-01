@@ -1,4 +1,8 @@
 import hashlib
+import io
+import socket
+import threading
+import traceback
 
 import pytest
 import requests
@@ -23,8 +27,8 @@ def fake_get(monkeypatch):
     calls = []
 
     def install(response=None, exception=None):
-        def fake(url, headers=None, params=None, timeout=None):
-            calls.append({"url": url, "headers": headers, "params": params})
+        def fake(url, headers=None, params=None, timeout=None, allow_redirects=True):
+            calls.append({"url": url, "headers": headers, "params": params, "allow_redirects": allow_redirects})
             if exception:
                 raise exception
             return response
@@ -108,8 +112,98 @@ def test_pwned_password_only_sends_hash_prefix(fake_get):
     assert calls[0]["headers"]["Add-Padding"] == "true"
 
 def test_pwned_password_not_found(fake_get):
-    fake_get(FakeResponse(200, text="0000000000000000000000000000000000A:3\r\n"))
+    fake_get(FakeResponse(200, text="0000000000000000000000000000000000A:3\r\n", headers={"Content-Length": "39"}))
     assert check_pwned_password("something-unique") == 0
+
+def test_pwned_password_padding_entry_is_not_a_match(fake_get):
+    suffix = hashlib.sha1(b"password123", usedforsecurity=False).hexdigest().upper()[5:]
+    fake_get(FakeResponse(200, text=f"{suffix}:0\r\n", headers={"Content-Length": "39"}))
+    assert check_pwned_password("password123") == 0
+
+@pytest.mark.parametrize("counts", [("0", "7"), ("7", "0")])
+def test_pwned_password_match_wins_over_a_padding_entry_for_the_same_hash(fake_get, counts):
+    suffix = hashlib.sha1(b"password123", usedforsecurity=False).hexdigest().upper()[5:]
+    fake_get(FakeResponse(200, text="".join(f"{suffix}:{count}\r\n" for count in counts)))
+    assert check_pwned_password("password123") == 7
+
+def test_pwned_password_match_in_lowercase_is_found(fake_get):
+    suffix = hashlib.sha1(b"password123", usedforsecurity=False).hexdigest().lower()[5:]
+    fake_get(FakeResponse(200, text=f"{suffix}:42\r\n"))
+    assert check_pwned_password("password123") == 42
+
+LINE = "0000000000000000000000000000000000A:3\r\n"
+
+@pytest.mark.parametrize("headers, body, complete", [
+    ("Content-Length: 78", LINE * 2, True),
+    ("Transfer-Encoding: chunked", f"27\r\n{LINE}\r\n0\r\n\r\n", True),
+    # The connection closes early, exactly at the end of a line
+    ("Content-Length: 78", LINE, False),
+    ("Transfer-Encoding: chunked", f"27\r\n{LINE}\r\n", False),
+    ("Connection: close", LINE, False),  # Nothing says where the list should have ended
+])
+def test_cut_off_range_answer_is_not_reported_as_not_found(monkeypatch, headers, body, complete):
+    for name in ("HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    server = socket.create_server(("127.0.0.1", 0))
+    server.settimeout(5)
+    monkeypatch.setattr(hibp_client, "PWNED_PASSWORDS_URL", f"http://127.0.0.1:{server.getsockname()[1]}/{{prefix}}")
+
+    def answer():
+        connection, _ = server.accept()
+        with connection:
+            connection.settimeout(5)
+            connection.recv(65536)
+            connection.sendall(f"HTTP/1.1 200 OK\r\n{headers}\r\n\r\n{body}".encode())
+
+    with server:
+        worker = threading.Thread(target=answer, daemon=True)
+        worker.start()
+        if complete:
+            assert check_pwned_password("something-unique") == 0
+        else:
+            with pytest.raises(HibpError):
+                check_pwned_password("something-unique")
+        worker.join(5)
+
+@pytest.mark.parametrize("body", [
+    "",
+    "<html><body>Sign in to the Wi-Fi</body></html>",
+    "0000000000000000000000000000000000A:3\r\n00000000000",
+    "{suffix}\r\n",
+    "{suffix}:\r\n",
+])
+def test_unreadable_range_answer_is_not_reported_as_not_found(fake_get, body):
+    suffix = hashlib.sha1(b"password123", usedforsecurity=False).hexdigest().upper()[5:]
+    fake_get(FakeResponse(200, text=body.replace("{suffix}", suffix)))
+    with pytest.raises(HibpError, match="not checked"):
+        check_pwned_password("password123")
+
+def test_api_key_is_not_sent_on_to_a_redirect_target(monkeypatch):
+    sent = []
+
+    def fake_send(self, request, **kwargs):
+        sent.append((request.url, request.headers.get("hibp-api-key")))
+        response = requests.Response()
+        response.request, response.url, response.raw = request, request.url, io.BytesIO()
+        response.status_code = 302 if len(sent) == 1 else 404
+        if len(sent) == 1:
+            response.headers["Location"] = "https://other.example/x"
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", fake_send)
+    with pytest.raises(HibpError, match="302"):
+        check_hibp("x@example.com", "made-up-key")
+    assert [key for _, key in sent] == ["made-up-key"]
+    assert sent[0][0].startswith("https://haveibeenpwned.com/")
+
+def test_api_key_with_a_line_break_is_not_shown_in_the_error():
+    # requests rejects the header before anything is sent
+    key = "made-up\nkey"
+    with pytest.raises(HibpError) as excinfo:
+        check_hibp("x@example.com", key)
+    assert "made-up" not in str(excinfo.value)
+    assert "made-up" not in "".join(traceback.format_exception(excinfo.value))
+    assert "Settings" in str(excinfo.value)
 
 def test_html_to_text():
     assert html_to_text('In 2013, <a href="x">Adobe</a> &amp; co.') == "In 2013, Adobe & co."
@@ -193,3 +287,9 @@ def test_format_breaches_shortens_text_not_html():
     assert "<" not in description and "href" not in description
     assert description.endswith("...")
     assert len(description) <= 403
+
+@pytest.mark.parametrize("payload", [[None], ["service unavailable"], [{"Title": "Real"}, None]])
+def test_records_that_are_not_breaches_are_an_error(fake_get, payload):
+    fake_get(FakeResponse(200, payload))
+    with pytest.raises(HibpError, match="decode"):
+        check_hibp("x@example.com", "key")

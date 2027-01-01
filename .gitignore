@@ -45,9 +45,13 @@ coverage.xml
 *.cover
 .hypothesis/
 .pytest_cache/
+.ruff_cache/
+*.log
 
 # Environments
 .env
+.env.*
+!.env.example
 .venv
 env/
 venv/

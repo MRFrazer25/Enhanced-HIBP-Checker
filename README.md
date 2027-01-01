@@ -13,7 +13,7 @@
 *   **Password Check:** Find out whether a password has appeared in a data breach using the free Pwned Passwords service. The password never leaves your computer: only the first 5 characters of its SHA-1 hash are sent (k-anonymity), with response padding enabled.
 *   **AI Advisor:** Chat with a local AI model for:
     *   Personalized, prioritized advice based on your breach results (one click from the Breach Check tab).
-    *   Follow-up questions. The advisor remembers the conversation.
+    *   Follow-up questions. The advisor remembers the conversation. In long chats, the oldest messages are left out to fit the model's context window, but your latest breach results are kept.
     *   General guidance on passwords, multi-factor authentication, phishing, and more.
     *   Responses stream in live, are formatted (bold, lists, headings), and can be stopped at any time.
     *   Stays focused on security: it answers in English, politely declines off-topic requests, and refuses to help with anything harmful such as breaking into accounts or writing phishing emails.
@@ -78,7 +78,7 @@
 
 2.  **Breach Check tab:**
     *   Enter an email address or username and press Enter or click **Check for Breaches**.
-    *   If breaches are found, click **Get AI Advice on These Breaches** to send a summary to the AI Advisor.
+    *   If breaches are found, click **Get AI Advice on These Breaches** to send a summary to the AI Advisor. If the list is too long, only the newest breaches are sent, and your chat message says how many.
 
 3.  **Password Check tab:**
     *   Enter a password and press Enter or click **Check Password** to see how many times it appears in known breaches.
@@ -106,7 +106,7 @@ With a dedicated GPU, responses are much faster and larger models (such as `gemm
 
 *   **HIBP API Key:** Stored with the `keyring` library, which uses your operating system's credential manager (Windows Credential Manager, macOS Keychain, Linux Secret Service).
 *   **Password Check:** Only a 5-character prefix of the password's SHA-1 hash is sent to `api.pwnedpasswords.com`. The full password and hash never leave your machine, and passwords are never sent to the AI.
-*   **AI Advisor:** Conversations are sent only to the Ollama server configured in Settings (your own machine by default). If you point the app at a remote Ollama server, your messages and breach summaries go to that server.
+*   **AI Advisor:** Conversations are sent only to the Ollama server configured in Settings (your own machine by default). If you point the app at a remote Ollama server, your messages and breach summaries go to that server. Saving a different server starts a new chat, so earlier messages stay with the old one. Ollama runs its cloud models (names ending in `:cloud` or `-cloud`) on its own servers, even when you use them through your local Ollama. Settings tells you this when you choose one. Switching from another model to one of these also starts a new chat. If the app is open in two windows, each keeps its own server until you save another one in that window.
 *   **Chat Rendering:** Model output is HTML-escaped before formatting is applied, and the chat page has a strict Content-Security-Policy, so model output can't run scripts or load remote content.
 *   **No Data Collection:** This application does not collect or transmit any personal data or usage statistics.
 
