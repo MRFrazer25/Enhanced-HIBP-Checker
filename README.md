@@ -160,3 +160,5 @@ tests/                   Unit tests
 ## License
 
 This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for details.
+
+PyQt6 and PyQt6-WebEngine are installed separately and are licensed under GPL-3.0, or a commercial license from Riverbank Computing. If you share a packaged build that includes them, follow their license too.
